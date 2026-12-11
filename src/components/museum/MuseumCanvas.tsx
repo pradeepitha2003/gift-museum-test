@@ -10,25 +10,45 @@ import CenterpieceScreen from "@/components/museum/CenterpieceScreen";
 import HeartBurst from "@/components/museum/HeartBurst";
 import PlayerControls from "@/components/museum/PlayerControls";
 import type { JoystickVector } from "@/components/museum/PlayerControls";
+import VisitorAvatar from "@/components/museum/VisitorAvatar";
+import type {
+  PlayerPose,
+  PoseBroadcastPayload,
+  RemoteVisitor,
+} from "@/hooks/useMuseumMultiplayer";
 
 interface MuseumCanvasProps {
   giftData: GiftData;
   joystickRef: MutableRefObject<JoystickVector>;
+  localPoseRef: MutableRefObject<PlayerPose>;
+  remoteVisitors: RemoteVisitor[];
+  remotePosesRef: MutableRefObject<Record<string, PoseBroadcastPayload>>;
   isModalOpen: boolean;
+  pauseKeyboard: boolean;
+  isSitting: boolean;
   hasAnsweredYes: boolean;
   burstId: number;
   onSelectPhoto: (photo: MemoryPhoto, hasLoadedImage: boolean) => void;
   onCenterpieceInteract: () => void;
+  onStandUp: () => void;
+  onNearBenchChange: (isNear: boolean) => void;
 }
 
 export default function MuseumCanvas({
   giftData,
   joystickRef,
+  localPoseRef,
+  remoteVisitors,
+  remotePosesRef,
   isModalOpen,
+  pauseKeyboard,
+  isSitting,
   hasAnsweredYes,
   burstId,
   onSelectPhoto,
   onCenterpieceInteract,
+  onStandUp,
+  onNearBenchChange,
 }: MuseumCanvasProps) {
   const wasDraggingRef = useRef(false);
   const { theme, memories, centerpiece } = giftData;
@@ -67,13 +87,26 @@ export default function MuseumCanvas({
           onInteract={onCenterpieceInteract}
         />
 
+        {remoteVisitors.map((visitor) => (
+          <VisitorAvatar
+            key={visitor.id}
+            visitor={visitor}
+            remotePosesRef={remotePosesRef}
+          />
+        ))}
+
         <HeartBurst burstId={burstId} />
 
         <PlayerControls
           spawnPosition={spawnPosition}
           joystickRef={joystickRef}
           wasDraggingRef={wasDraggingRef}
+          localPoseRef={localPoseRef}
           disabled={isModalOpen}
+          pauseKeyboard={pauseKeyboard}
+          isSitting={isSitting}
+          onStandUp={onStandUp}
+          onNearBenchChange={onNearBenchChange}
         />
       </Canvas>
     </div>

@@ -114,7 +114,7 @@ async function GiftMuseumLoader({ params }: GiftPageProps) {
   }
 
   const giftData = giftRowToGiftData(giftRow);
-  return <MuseumExperience giftData={giftData} />;
+  return <MuseumExperience giftData={giftData} roomId={cleanSlug} />;
 }
 
 export default function GiftSlugPage({ params }: GiftPageProps) {

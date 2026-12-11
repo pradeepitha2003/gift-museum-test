@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import type { MutableRefObject } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
+import type { PlayerPose } from "@/hooks/useMuseumMultiplayer";
 
 export interface JoystickVector {
   x: number; // -1 (left) to +1 (right)
@@ -14,7 +15,12 @@ interface PlayerControlsProps {
   spawnPosition: [number, number, number];
   joystickRef: MutableRefObject<JoystickVector>;
   wasDraggingRef: MutableRefObject<boolean>;
+  localPoseRef: MutableRefObject<PlayerPose>;
   disabled: boolean;
+  pauseKeyboard: boolean;
+  isSitting: boolean;
+  onStandUp: () => void;
+  onNearBenchChange: (isNear: boolean) => void;
 }
 
 const MOVE_SPEED = 3.1; // meters per second
@@ -29,6 +35,8 @@ const MAX_Z = 7.1;
 
 const BENCH_HALF_X = 1.35;
 const BENCH_HALF_Z = 0.85;
+const BENCH_INTERACT_RADIUS = 2.4;
+const SEATED_EYE_Y = 1.24;
 
 function clampWithCollisions(
   x: number,
@@ -60,7 +68,12 @@ export default function PlayerControls({
   spawnPosition,
   joystickRef,
   wasDraggingRef,
+  localPoseRef,
   disabled,
+  pauseKeyboard,
+  isSitting,
+  onStandUp,
+  onNearBenchChange,
 }: PlayerControlsProps) {
   const gl = useThree((state) => state.gl);
 
@@ -70,6 +83,13 @@ export default function PlayerControls({
   const targetYawRef = useRef(0);
   const targetPitchRef = useRef(0);
   const initializedRef = useRef(false);
+  const wasSittingRef = useRef(false);
+  const seatPosRef = useRef<{ x: number; z: number; standZ: number }>({
+    x: -0.45,
+    z: 0.02,
+    standZ: 1.12,
+  });
+  const wasNearBenchRef = useRef(false);
 
   const dragStateRef = useRef<{
     pointerId: number | null;
@@ -85,13 +105,19 @@ export default function PlayerControls({
     lastY: 0,
   });
 
-  // Clear active movement/drag state when a modal opens
+  // Clear active movement/drag state when a modal opens or chat input focuses
   useEffect(() => {
     if (disabled) {
       keysRef.current.clear();
       dragStateRef.current.pointerId = null;
     }
   }, [disabled]);
+
+  useEffect(() => {
+    if (pauseKeyboard) {
+      keysRef.current.clear();
+    }
+  }, [pauseKeyboard]);
 
   // Keyboard listeners (WASD + Arrow keys)
   useEffect(() => {
@@ -106,7 +132,16 @@ export default function PlayerControls({
       code === "ArrowRight";
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (disabled) return;
+      if (disabled || pauseKeyboard) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if (isMovementKey(event.code)) {
         event.preventDefault();
         keysRef.current.add(event.code);
@@ -131,7 +166,7 @@ export default function PlayerControls({
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", handleBlur);
     };
-  }, [disabled]);
+  }, [disabled, pauseKeyboard]);
 
   // Drag-to-look listeners on the WebGL canvas (no PointerLock)
   useEffect(() => {
@@ -214,6 +249,24 @@ export default function PlayerControls({
       cam.rotation.set(0, 0, 0, "YXZ");
     }
 
+    // Handle transition into or out of sitting on the center bench
+    if (isSitting && !wasSittingRef.current) {
+      wasSittingRef.current = true;
+      const seatX = cam.position.x < 0 ? -0.45 : 0.45;
+      const standZ = cam.position.z < 0 ? -1.12 : 1.12;
+      seatPosRef.current = { x: seatX, z: 0.02, standZ };
+    } else if (!isSitting && wasSittingRef.current) {
+      wasSittingRef.current = false;
+      // Step cleanly outside the bench collision zone
+      const [safeX, safeZ] = clampWithCollisions(
+        seatPosRef.current.x,
+        seatPosRef.current.standZ,
+        seatPosRef.current.x,
+        seatPosRef.current.standZ
+      );
+      cam.position.set(safeX, spawnPosition[1], safeZ);
+    }
+
     // Smooth camera orientation damping
     const lookLerp = 1 - Math.exp(-16 * delta);
     yawRef.current = THREE.MathUtils.lerp(
@@ -229,47 +282,106 @@ export default function PlayerControls({
 
     cam.rotation.set(pitchRef.current, yawRef.current, 0, "YXZ");
 
-    if (disabled) return;
+    let isMovingNow = false;
 
-    const keys = keysRef.current;
-    let forwardInput = 0;
-    let strafeInput = 0;
+    if (!disabled) {
+      const keys = keysRef.current;
+      let forwardInput = 0;
+      let strafeInput = 0;
 
-    if (keys.has("KeyW") || keys.has("ArrowUp")) forwardInput += 1;
-    if (keys.has("KeyS") || keys.has("ArrowDown")) forwardInput -= 1;
-    if (keys.has("KeyD") || keys.has("ArrowRight")) strafeInput += 1;
-    if (keys.has("KeyA") || keys.has("ArrowLeft")) strafeInput -= 1;
+      if (!pauseKeyboard) {
+        if (keys.has("KeyW") || keys.has("ArrowUp")) forwardInput += 1;
+        if (keys.has("KeyS") || keys.has("ArrowDown")) forwardInput -= 1;
+        if (keys.has("KeyD") || keys.has("ArrowRight")) strafeInput += 1;
+        if (keys.has("KeyA") || keys.has("ArrowLeft")) strafeInput -= 1;
+      }
 
-    // Combine with virtual joystick vector
-    const joy = joystickRef.current;
-    forwardInput += joy.y;
-    strafeInput += joy.x;
+      // Combine with virtual joystick vector
+      const joy = joystickRef.current;
+      forwardInput += joy.y;
+      strafeInput += joy.x;
 
-    const inputLength = Math.hypot(forwardInput, strafeInput);
-    if (inputLength < 0.01) return;
+      const inputLength = Math.hypot(forwardInput, strafeInput);
 
-    if (inputLength > 1) {
-      forwardInput /= inputLength;
-      strafeInput /= inputLength;
+      if (isSitting) {
+        if (inputLength > 0.18) {
+          // Moving the joystick or pressing WASD releases sitting cleanly
+          onStandUp();
+        } else {
+          // Smoothly glide camera to seated eye-level on the velvet bench
+          const sitLerp = 1 - Math.exp(-7 * delta);
+          const nextX = THREE.MathUtils.lerp(
+            cam.position.x,
+            seatPosRef.current.x,
+            sitLerp
+          );
+          const nextY = THREE.MathUtils.lerp(
+            cam.position.y,
+            SEATED_EYE_Y,
+            sitLerp
+          );
+          const nextZ = THREE.MathUtils.lerp(
+            cam.position.z,
+            seatPosRef.current.z,
+            sitLerp
+          );
+          cam.position.set(nextX, nextY, nextZ);
+        }
+      } else if (inputLength >= 0.01) {
+        isMovingNow = true;
+        if (inputLength > 1) {
+          forwardInput /= inputLength;
+          strafeInput /= inputLength;
+        }
+
+        const sinYaw = Math.sin(yawRef.current);
+        const cosYaw = Math.cos(yawRef.current);
+
+        // Camera forward = (-sinYaw, 0, -cosYaw), right = (cosYaw, 0, -sinYaw)
+        const moveX =
+          (-sinYaw * forwardInput + cosYaw * strafeInput) * MOVE_SPEED * delta;
+        const moveZ =
+          (-cosYaw * forwardInput - sinYaw * strafeInput) * MOVE_SPEED * delta;
+
+        const prevX = cam.position.x;
+        const prevZ = cam.position.z;
+        const [nextX, nextZ] = clampWithCollisions(
+          prevX + moveX,
+          prevZ + moveZ,
+          prevX,
+          prevZ
+        );
+
+        const nextY = THREE.MathUtils.lerp(
+          cam.position.y,
+          spawnPosition[1],
+          1 - Math.exp(-10 * delta)
+        );
+        cam.position.set(nextX, nextY, nextZ);
+      } else if (Math.abs(cam.position.y - spawnPosition[1]) > 0.002) {
+        const nextY = THREE.MathUtils.lerp(
+          cam.position.y,
+          spawnPosition[1],
+          1 - Math.exp(-10 * delta)
+        );
+        cam.position.set(cam.position.x, nextY, cam.position.z);
+      }
     }
 
-    const sinYaw = Math.sin(yawRef.current);
-    const cosYaw = Math.cos(yawRef.current);
+    // Check proximity to center velvet bench (0, 0, 0) within 2.4m
+    const distToBench = Math.hypot(cam.position.x, cam.position.z);
+    const isNearBench = distToBench <= BENCH_INTERACT_RADIUS;
+    if (isNearBench !== wasNearBenchRef.current) {
+      wasNearBenchRef.current = isNearBench;
+      onNearBenchChange(isNearBench);
+    }
 
-    // Camera forward = (-sinYaw, 0, -cosYaw), right = (cosYaw, 0, -sinYaw)
-    const moveX = (-sinYaw * forwardInput + cosYaw * strafeInput) * MOVE_SPEED * delta;
-    const moveZ = (-cosYaw * forwardInput - sinYaw * strafeInput) * MOVE_SPEED * delta;
-
-    const prevX = cam.position.x;
-    const prevZ = cam.position.z;
-    const [nextX, nextZ] = clampWithCollisions(
-      prevX + moveX,
-      prevZ + moveZ,
-      prevX,
-      prevZ
-    );
-
-    cam.position.set(nextX, spawnPosition[1], nextZ);
+    // Emit live local pose into ref (zero React re-renders!)
+    localPoseRef.current.x = cam.position.x;
+    localPoseRef.current.z = cam.position.z;
+    localPoseRef.current.yaw = yawRef.current;
+    localPoseRef.current.isMoving = isMovingNow;
+    localPoseRef.current.isSitting = isSitting;
   });
 
   return null;

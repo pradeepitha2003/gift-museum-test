@@ -9,6 +9,14 @@ import type { JoystickVector } from "@/components/museum/PlayerControls";
 import MobileJoystick from "@/components/ui/MobileJoystick";
 import PhotoLightbox from "@/components/ui/PhotoLightbox";
 import LoveModal from "@/components/ui/LoveModal";
+import JoinOverlay from "@/components/ui/JoinOverlay";
+import type { JoinSelection } from "@/components/ui/JoinOverlay";
+import MultiplayerHud from "@/components/ui/MultiplayerHud";
+import { useMuseumMultiplayer } from "@/hooks/useMuseumMultiplayer";
+import type {
+  LocalPlayerProfile,
+  PlayerPose,
+} from "@/hooks/useMuseumMultiplayer";
 import { playRomanticChime } from "@/lib/romanticChime";
 
 const MuseumCanvas = dynamic(
@@ -30,10 +38,30 @@ interface SelectedMemory {
 
 interface MuseumExperienceProps {
   giftData: GiftData;
+  roomId: string;
 }
 
-export default function MuseumExperience({ giftData }: MuseumExperienceProps) {
+function createVisitorId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `visitor-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export default function MuseumExperience({
+  giftData,
+  roomId,
+}: MuseumExperienceProps) {
   const joystickRef = useRef<JoystickVector>({ x: 0, y: 0 });
+  const localPoseRef = useRef<PlayerPose>({
+    x: giftData.theme.spawnPosition[0],
+    z: giftData.theme.spawnPosition[2],
+    yaw: 0,
+    isMoving: false,
+    isSitting: false,
+  });
+
+  const [profile, setProfile] = useState<LocalPlayerProfile | null>(null);
   const [selectedMemory, setSelectedMemory] = useState<SelectedMemory | null>(
     null
   );
@@ -41,6 +69,42 @@ export default function MuseumExperience({ giftData }: MuseumExperienceProps) {
   const [hasAnsweredYes, setHasAnsweredYes] = useState(false);
   const [burstId, setBurstId] = useState(0);
   const [showCelebrationBanner, setShowCelebrationBanner] = useState(false);
+  const [celebrationByName, setCelebrationByName] = useState<string | null>(
+    null
+  );
+  const [isNearBench, setIsNearBench] = useState(false);
+  const [isSitting, setIsSitting] = useState(false);
+  const [isChatFocused, setIsChatFocused] = useState(false);
+
+  const handleRemoteCelebrate = useCallback((byName: string) => {
+    playRomanticChime();
+    setIsLoveModalOpen(false);
+    setHasAnsweredYes(true);
+    setBurstId((prev) => prev + 1);
+    setCelebrationByName(byName);
+    setShowCelebrationBanner(true);
+  }, []);
+
+  const {
+    remoteVisitors,
+    remotePosesRef,
+    isConnected,
+    sendChat,
+    broadcastCelebrate,
+  } = useMuseumMultiplayer({
+    roomId,
+    profile,
+    localPoseRef,
+    onRemoteCelebrate: handleRemoteCelebrate,
+  });
+
+  const handleJoin = useCallback((selection: JoinSelection) => {
+    setProfile({
+      id: createVisitorId(),
+      name: selection.name,
+      color: selection.color,
+    });
+  }, []);
 
   const handleSelectPhoto = useCallback(
     (photo: MemoryPhoto, hasLoadedImage: boolean) => {
@@ -59,16 +123,20 @@ export default function MuseumExperience({ giftData }: MuseumExperienceProps) {
     } else {
       playRomanticChime();
       setBurstId((prev) => prev + 1);
+      setCelebrationByName(null);
       setShowCelebrationBanner(true);
+      broadcastCelebrate();
     }
-  }, [hasAnsweredYes]);
+  }, [hasAnsweredYes, broadcastCelebrate]);
 
   const handleAcceptLove = useCallback(() => {
     setIsLoveModalOpen(false);
     setHasAnsweredYes(true);
     setBurstId((prev) => prev + 1);
+    setCelebrationByName(null);
     setShowCelebrationBanner(true);
-  }, []);
+    broadcastCelebrate();
+  }, [broadcastCelebrate]);
 
   const handleCloseLoveModal = useCallback(() => {
     setIsLoveModalOpen(false);
@@ -77,9 +145,19 @@ export default function MuseumExperience({ giftData }: MuseumExperienceProps) {
   const handleReplayHearts = useCallback(() => {
     playRomanticChime();
     setBurstId((prev) => prev + 1);
+    broadcastCelebrate();
+  }, [broadcastCelebrate]);
+
+  const handleToggleSit = useCallback(() => {
+    setIsSitting((prev) => !prev);
   }, []);
 
-  const isModalOpen = selectedMemory !== null || isLoveModalOpen;
+  const handleStandUp = useCallback(() => {
+    setIsSitting(false);
+  }, []);
+
+  const isModalOpen =
+    profile === null || selectedMemory !== null || isLoveModalOpen;
   const { centerpiece } = giftData;
 
   return (
@@ -87,12 +165,24 @@ export default function MuseumExperience({ giftData }: MuseumExperienceProps) {
       <MuseumCanvas
         giftData={giftData}
         joystickRef={joystickRef}
+        localPoseRef={localPoseRef}
+        remoteVisitors={remoteVisitors}
+        remotePosesRef={remotePosesRef}
         isModalOpen={isModalOpen}
+        pauseKeyboard={isChatFocused}
+        isSitting={isSitting}
         hasAnsweredYes={hasAnsweredYes}
         burstId={burstId}
         onSelectPhoto={handleSelectPhoto}
         onCenterpieceInteract={handleCenterpieceInteract}
+        onStandUp={handleStandUp}
+        onNearBenchChange={setIsNearBench}
       />
+
+      {/* Entry Name Picker before walking around */}
+      {profile === null && (
+        <JoinOverlay giftData={giftData} onJoin={handleJoin} />
+      )}
 
       {/* Top HUD */}
       <div className="pointer-events-none fixed inset-x-0 top-0 z-10 flex items-center justify-between gap-2 p-4 sm:p-6">
@@ -121,9 +211,25 @@ export default function MuseumExperience({ giftData }: MuseumExperienceProps) {
         </div>
       </div>
 
+      {/* Live Presence, Sit-on-Bench & Compact Floating Chat HUD */}
+      {profile !== null && (
+        <MultiplayerHud
+          profile={profile}
+          remoteVisitors={remoteVisitors}
+          isConnected={isConnected}
+          isNearBench={isNearBench}
+          isSitting={isSitting}
+          isModalOpen={isModalOpen}
+          showCelebrationBanner={hasAnsweredYes && showCelebrationBanner}
+          onToggleSit={handleToggleSit}
+          onSendChat={sendChat}
+          onChatFocusChange={setIsChatFocused}
+        />
+      )}
+
       {/* Dismissible Romantic Celebration Banner (top-center HUD) */}
       {hasAnsweredYes && showCelebrationBanner && (
-        <div className="pointer-events-none fixed inset-x-4 top-16 z-20 flex justify-center sm:top-20 md:top-5">
+        <div className="pointer-events-none fixed inset-x-4 top-28 z-20 flex justify-center md:top-5">
           <div className="pointer-events-auto relative flex w-full max-w-md flex-col items-center rounded-2xl border border-[#e8cf86]/45 bg-[#220e18]/88 px-5 py-3.5 text-center shadow-[0_18px_50px_rgba(0,0,0,0.65)] backdrop-blur-md">
             <button
               type="button"
@@ -139,6 +245,12 @@ export default function MuseumExperience({ giftData }: MuseumExperienceProps) {
               <span>{centerpiece.yesHeading}</span>
               <Heart className="h-3.5 w-3.5 fill-[#e85d75] text-[#f4b3be]" />
             </div>
+
+            {celebrationByName && (
+              <p className="mt-1 text-[11px] uppercase tracking-[0.18em] text-[#f4b3be]">
+                {celebrationByName} celebrated!
+              </p>
+            )}
 
             <p className="mt-1.5 pr-4 text-xs leading-relaxed text-[#f2e5dc]/90 sm:text-sm">
               {centerpiece.yesSubtext}
@@ -161,9 +273,9 @@ export default function MuseumExperience({ giftData }: MuseumExperienceProps) {
         <MobileJoystick joystickRef={joystickRef} disabled={isModalOpen} />
       </div>
 
-      {/* Bottom-center subtle controls hint */}
-      <div className="pointer-events-none fixed bottom-6 left-36 right-4 z-10 flex justify-center md:left-1/2 md:right-auto md:-translate-x-1/2">
-        <div className="rounded-full border border-[#d4af37]/20 bg-[#160d12]/65 px-4 py-2 text-center text-[11px] tracking-wide text-[#e8dbd2]/85 backdrop-blur-md sm:text-xs">
+      {/* Bottom-center subtle controls hint (hidden on narrow mobile to keep joystick & chat clear) */}
+      <div className="pointer-events-none fixed bottom-6 left-1/2 z-10 hidden -translate-x-1/2 md:flex">
+        <div className="rounded-full border border-[#d4af37]/20 bg-[#160d12]/65 px-4 py-2 text-center text-xs tracking-wide text-[#e8dbd2]/85 backdrop-blur-md">
           WASD / Joystick to walk &bull; Drag to look &bull; Tap any frame
         </div>
       </div>
